@@ -1100,8 +1100,8 @@ function doPost(e) {
         let saveBadgeTimer = null;
         let cachedForecastData = null;
         let naverAutocompleteTimer = null;
-        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords')) || {};
-        let autocompleteCoordsTemp = {};
+        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords_v2')) || {};
+        let selectedAutocompletePlace = null;
         let pendingGeocodePromises = {};
         const DEFAULT_NAVER_NCP_ID = '0mw15vjeea';
         let naverNcpClientId = safeStorage.getItem('tp_naver_ncp_id') || DEFAULT_NAVER_NCP_ID;
@@ -1249,10 +1249,46 @@ function doPost(e) {
             return spaced !== query.trim() ? spaced : '';
         }
 
+        function haversineKm(lat1, lon1, lat2, lon2) {
+            const toRad = (deg) => deg * Math.PI / 180;
+            const R = 6371;
+            const dLat = toRad(lat2 - lat1);
+            const dLon = toRad(lon2 - lon1);
+            const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        function getSmartBiasContext() {
+            const metaCity = (tripMeta?.city || '').trim();
+            if (metaCity && metaCity !== 'Seoul') {
+                const preset = resolvePresetLocation(metaCity);
+                if (preset) return { city: metaCity, lat: preset.lat, lon: preset.lon };
+            }
+            const flightDest = (flightInfo?.departure?.destName || '').trim();
+            if (flightDest && flightDest !== '도착지') {
+                const preset = resolvePresetLocation(flightDest);
+                if (preset) return { city: flightDest, lat: preset.lat, lon: preset.lon };
+            }
+            // 현재 일차에 이미 등록된 일정의 좌표가 있으면 해당 지역을 기준으로 삼음
+            const dayItems = schedules[`day${currentDayTab}`] || [];
+            for (let i = dayItems.length - 1; i >= 0; i--) {
+                const item = dayItems[i];
+                if (item && typeof item.lat === 'number' && typeof item.lng === 'number') {
+                    return { city: metaCity !== 'Seoul' ? metaCity : '', lat: item.lat, lon: item.lng };
+                }
+                const c = item?.title ? getCachedPlaceCoords(item.title) : null;
+                if (c) return { city: metaCity !== 'Seoul' ? metaCity : '', lat: c.lat, lon: c.lon };
+            }
+            const fallbackCity = getEffectiveWeatherCity();
+            const fallbackPreset = resolvePresetLocation(fallbackCity);
+            return fallbackPreset
+                ? { city: fallbackCity, lat: fallbackPreset.lat, lon: fallbackPreset.lon }
+                : { city: fallbackCity, lat: null, lon: null };
+        }
+
         function getCityBiasCoords() {
-            const city = getEffectiveWeatherCity();
-            const preset = resolvePresetLocation(city);
-            return preset ? { lat: preset.lat, lon: preset.lon } : null;
+            const ctx = getSmartBiasContext();
+            return (ctx.lat !== null && ctx.lon !== null) ? { lat: ctx.lat, lon: ctx.lon } : null;
         }
 
         function savePlaceCoords(name, lat, lon) {
@@ -1260,7 +1296,7 @@ function doPost(e) {
             const coords = { lat: Number(lat), lon: Number(lon) };
             placeCoordsCache[name.trim()] = coords;
             placeCoordsCache[normalizePlaceKey(name)] = coords;
-            safeStorage.setItem('tp_place_coords', JSON.stringify(placeCoordsCache));
+            safeStorage.setItem('tp_place_coords_v2', JSON.stringify(placeCoordsCache));
         }
 
         function getCachedPlaceCoords(name) {
@@ -1269,28 +1305,81 @@ function doPost(e) {
             const norm = normalizePlaceKey(trimmed);
             return placeCoordsCache[trimmed]
                 || placeCoordsCache[norm]
-                || autocompleteCoordsTemp[trimmed]
-                || autocompleteCoordsTemp[norm]
                 || null;
         }
 
-        async function geocodeViaArcGIS(query) {
-            if (!query) return null;
+        async function fetchArcGISCandidates(query, bias, maxLocations = 8) {
+            if (!query) return [];
             try {
-                const bias = getCityBiasCoords();
                 const isKorean = /[가-힣]/.test(query);
                 const locParam = bias ? `&location=${bias.lon},${bias.lat}` : '';
                 const langParam = isKorean ? '&langCode=ko' : '';
-                const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(query)}&f=json&outSR=4326&maxLocations=1${locParam}${langParam}`;
+                const countryParam = isKorean ? '&sourceCountry=KOR' : '';
+                const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(query)}&f=json&outSR=4326&maxLocations=${maxLocations}&outFields=PlaceName,Place_addr,Match_addr,Addr_type,Type${locParam}${langParam}${countryParam}`;
                 const res = await fetch(url);
-                if (!res.ok) return null;
+                if (!res.ok) return [];
                 const data = await res.json();
-                const top = data?.candidates?.[0];
-                if (top && top.location && !isNaN(top.location.y) && !isNaN(top.location.x)) {
-                    return { lat: Number(top.location.y), lon: Number(top.location.x) };
+                if (!Array.isArray(data?.candidates)) return [];
+                return data.candidates.map(c => {
+                    const addrType = c.attributes?.Addr_type || '';
+                    const placeName = (c.attributes?.PlaceName || '').trim();
+                    const fullAddr = (c.attributes?.Place_addr || c.attributes?.Match_addr || c.address || '').trim();
+                    const primaryName = (placeName || fullAddr.split(',')[0] || '').trim();
+                    const lat = Number(c.location?.y);
+                    const lon = Number(c.location?.x);
+                    const isAdminCentroid = ['Locality', 'Subadmin', 'Admin', 'Postal', 'PostalExt'].includes(addrType) && !placeName;
+                    const isPoi = addrType === 'POI' || Boolean(placeName);
+                    return {
+                        name: primaryName,
+                        address: fullAddr,
+                        cat: isPoi ? '네이버 장소' : '네이버 주소',
+                        lat,
+                        lon,
+                        isNaver: true,
+                        isPoi,
+                        isAdminCentroid
+                    };
+                }).filter(item => item.name && !isNaN(item.lat) && !isNaN(item.lon));
+            } catch (e) {
+                return [];
+            }
+        }
+
+        async function fetchNominatimCandidates(query, bias, limit = 6) {
+            if (!query) return [];
+            try {
+                let viewboxParam = '';
+                if (bias && !isNaN(bias.lat) && !isNaN(bias.lon)) {
+                    const dLon = 0.45, dLat = 0.35;
+                    viewboxParam = `&viewbox=${(bias.lon - dLon).toFixed(4)},${(bias.lat + dLat).toFixed(4)},${(bias.lon + dLon).toFixed(4)},${(bias.lat - dLat).toFixed(4)}`;
                 }
-            } catch (e) {}
-            return null;
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=${limit}&addressdetails=1&accept-language=ko,en${viewboxParam}`);
+                if (!res.ok) return [];
+                const data = await res.json();
+                if (!Array.isArray(data)) return [];
+                return data.map(place => {
+                    const primaryName = (place.name || (place.display_name || '').split(',')[0] || '').trim();
+                    const subAddr = (place.display_name || '').split(',').slice(1, 4).join(', ').trim();
+                    const lat = parseFloat(place.lat);
+                    const lon = parseFloat(place.lon);
+                    const cls = place.class || '';
+                    const addrType = place.addresstype || '';
+                    const isPoi = ['railway', 'public_transport', 'tourism', 'amenity', 'leisure', 'shop', 'building', 'aeroway', 'natural'].includes(cls);
+                    const isAdminCentroid = cls === 'boundary' || ['borough', 'suburb', 'city_district', 'county', 'city', 'state'].includes(addrType);
+                    return {
+                        name: primaryName,
+                        address: subAddr,
+                        cat: isPoi ? '네이버 장소' : '네이버 주소',
+                        lat,
+                        lon,
+                        isNaver: true,
+                        isPoi,
+                        isAdminCentroid
+                    };
+                }).filter(item => item.name && !isNaN(item.lat) && !isNaN(item.lon));
+            } catch (e) {
+                return [];
+            }
         }
 
         async function geocodeViaNaverSDK(query) {
@@ -1305,13 +1394,16 @@ function doPost(e) {
                                 const jibun = addr.jibunAddress || '';
                                 const displayName = bldgEl ? bldgEl.longName : (road || jibun || query);
                                 const subAddr = bldgEl ? (road || jibun) : (jibun && jibun !== road ? jibun : '');
+                                const hasDetail = Boolean(bldgEl) || /\d/.test(road || jibun);
                                 return {
                                     name: displayName,
                                     address: subAddr,
                                     cat: '네이버 지도',
                                     lat: parseFloat(addr.y),
                                     lon: parseFloat(addr.x),
-                                    isNaver: true
+                                    isNaver: true,
+                                    isPoi: Boolean(bldgEl),
+                                    isAdminCentroid: !hasDetail
                                 };
                             }).filter(item => item.name && !isNaN(item.lat) && !isNaN(item.lon));
                             resolve(list);
@@ -1323,6 +1415,82 @@ function doPost(e) {
                     resolve([]);
                 }
             });
+        }
+
+        async function searchPlaceCandidates(rawQuery) {
+            const q = (rawQuery || '').trim();
+            if (!q) return [];
+
+            const ctx = getSmartBiasContext();
+            const bias = (ctx.lat !== null && ctx.lon !== null) ? { lat: ctx.lat, lon: ctx.lon } : null;
+            const city = (ctx.city || '').trim();
+            const spacedQ = buildKoreanSpacingVariant(q);
+            const hasCityInQuery = Boolean(city && city !== 'Seoul' && q.includes(city));
+            const cityPrefixedQ = (city && city !== 'Seoul' && !hasCityInQuery) ? `${city} ${q}` : '';
+            const explicitAdminQuery = /(구|군|시|도)$/.test(q);
+
+            const tasks = [];
+            // 1. 네이버 Maps SDK Geocoder
+            if (window.naver && window.naver.maps && window.naver.maps.Service && !naverAuthFailed) {
+                if (cityPrefixedQ) tasks.push(geocodeViaNaverSDK(cityPrefixedQ));
+                tasks.push(geocodeViaNaverSDK(q));
+            }
+            // 2. ArcGIS (여행 도시 조합 우선 + 원본 검색어 병렬 조회)
+            if (cityPrefixedQ) tasks.push(fetchArcGISCandidates(cityPrefixedQ, bias, 6));
+            tasks.push(fetchArcGISCandidates(q, bias, 8));
+            if (spacedQ) tasks.push(fetchArcGISCandidates(spacedQ, bias, 4));
+
+            // 3. Nominatim (지하철역·관광지·동명 지명 보완)
+            if (cityPrefixedQ) tasks.push(fetchNominatimCandidates(cityPrefixedQ, bias, 5));
+            tasks.push(fetchNominatimCandidates(q, bias, 6));
+
+            const allResults = (await Promise.all(tasks)).flat();
+
+            // 이름 + 좌표 근접성(350m) 기준 중복 제거 (동명 타지역 장소는 모두 유지)
+            const unique = [];
+            allResults.forEach(item => {
+                const normName = normalizePlaceKey(item.name);
+                const dupIdx = unique.findIndex(u => {
+                    const sameName = normalizePlaceKey(u.name) === normName;
+                    const dist = haversineKm(u.lat, u.lon, item.lat, item.lon);
+                    return (sameName && dist < 0.35) || dist < 0.08;
+                });
+                if (dupIdx === -1) {
+                    unique.push(item);
+                } else if (item.isPoi && !unique[dupIdx].isPoi) {
+                    unique[dupIdx] = item;
+                }
+            });
+
+            // 여행 도시 근접도 · POI 우선순위 · 이름 일치도 기반 정렬
+            const normQ = normalizePlaceKey(q);
+            const cityKeyword = (city && city !== 'Seoul') ? city.replace(/(광역시|특별시|시)$/g, '') : '';
+
+            unique.forEach(item => {
+                let score = 0;
+                const normName = normalizePlaceKey(item.name);
+                const addrText = `${item.name} ${item.address || ''}`;
+
+                if (normName === normQ) score += 320;
+                else if (normName.includes(normQ) || normQ.includes(normName)) score += 140;
+
+                if (item.isPoi) score += 280;
+                if (item.isAdminCentroid && !explicitAdminQuery) score -= 480;
+
+                if (cityKeyword && addrText.includes(cityKeyword)) {
+                    score += 650;
+                }
+                if (bias) {
+                    const dist = haversineKm(bias.lat, bias.lon, item.lat, item.lon);
+                    if (dist <= 25) score += 700;
+                    else if (dist <= 60) score += 350;
+                    else score -= Math.min(dist * 0.5, 220);
+                }
+                item._score = score;
+            });
+
+            unique.sort((a, b) => (b._score || 0) - (a._score || 0));
+            return unique;
         }
 
         async function geocodePlaceForNaver(placeName) {
@@ -1337,56 +1505,24 @@ function doPost(e) {
 
             pendingGeocodePromises[normKey] = (async () => {
                 const trimmed = placeName.trim();
-                const spaced = buildKoreanSpacingVariant(trimmed);
-                const city = getEffectiveWeatherCity();
-                const queries = [trimmed];
-                if (spaced) queries.push(spaced);
-                if (city && city !== 'Seoul' && !trimmed.includes(city)) {
-                    queries.push(`${city} ${trimmed}`);
-                }
+                const candidates = await searchPlaceCandidates(trimmed);
+                const top = candidates[0];
 
-                // 1. 네이버 Maps JS SDK Geocoder
-                if (window.naver && window.naver.maps && window.naver.maps.Service && !naverAuthFailed) {
-                    for (const q of queries) {
-                        const ncpList = await geocodeViaNaverSDK(q);
-                        if (ncpList.length > 0) {
-                            const top = ncpList[0];
-                            savePlaceCoords(trimmed, top.lat, top.lon);
-                            return { lat: top.lat, lon: top.lon };
-                        }
-                    }
-                }
-
-                // 2. ArcGIS POI/주소 검색
-                for (const q of queries) {
-                    const arcCoord = await geocodeViaArcGIS(q);
-                    if (arcCoord) {
-                        savePlaceCoords(trimmed, arcCoord.lat, arcCoord.lon);
-                        return arcCoord;
-                    }
-                }
-
-                // 3. Nominatim 폴백
-                for (const q of queries) {
-                    try {
-                        const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&accept-language=ko,en`);
-                        const data = await res.json();
-                        if (Array.isArray(data) && data.length > 0) {
-                            const lat = parseFloat(data[0].lat);
-                            const lon = parseFloat(data[0].lon);
-                            if (!isNaN(lat) && !isNaN(lon)) {
-                                savePlaceCoords(trimmed, lat, lon);
-                                return { lat, lon };
-                            }
-                        }
-                    } catch (e) {}
-                }
-
-                // 4. 도시 단위 프리셋 최후 폴백
+                // 해운대 등 주요 관광지 키워드인데 검색 결과가 행정구역 중심점(산/외곽)뿐이면 내장 핵심 좌표 우선 적용
                 const preset = resolvePresetLocation(trimmed);
+                if (top && (!top.isAdminCentroid || !preset)) {
+                    savePlaceCoords(trimmed, top.lat, top.lon);
+                    return { lat: top.lat, lon: top.lon };
+                }
+
                 if (preset) {
                     savePlaceCoords(trimmed, preset.lat, preset.lon);
                     return { lat: preset.lat, lon: preset.lon };
+                }
+
+                if (top) {
+                    savePlaceCoords(trimmed, top.lat, top.lon);
+                    return { lat: top.lat, lon: top.lon };
                 }
 
                 return null;
@@ -1402,7 +1538,7 @@ function doPost(e) {
         function preloadScheduleCoords(items) {
             if (!Array.isArray(items)) return;
             items.forEach(item => {
-                if (item?.title && !getCachedPlaceCoords(item.title)) {
+                if (item?.title && typeof item.lat !== 'number' && !getCachedPlaceCoords(item.title)) {
                     geocodePlaceForNaver(item.title);
                 }
             });
@@ -1413,14 +1549,18 @@ function doPost(e) {
             return `https://map.naver.com/p/search/${q}`;
         }
 
-        async function openNaverRouteBetween(originName, destName) {
+        async function openNaverRouteBetween(originName, destName, sLat = null, sLng = null, dLat = null, dLng = null) {
             const startText = (originName || '').trim();
             const endText = (destName || '').trim();
             if (!startText || !endText) return;
 
             const [startCoord, endCoord] = await Promise.all([
-                geocodePlaceForNaver(startText),
-                geocodePlaceForNaver(endText)
+                (sLat !== null && sLng !== null && !isNaN(sLat) && !isNaN(sLng))
+                    ? Promise.resolve({ lat: Number(sLat), lon: Number(sLng) })
+                    : geocodePlaceForNaver(startText),
+                (dLat !== null && dLng !== null && !isNaN(dLat) && !isNaN(dLng))
+                    ? Promise.resolve({ lat: Number(dLat), lon: Number(dLng) })
+                    : geocodePlaceForNaver(endText)
             ]);
 
             const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -2770,10 +2910,14 @@ function doPost(e) {
                 itemsHtml = `<div>` + dayItems.map((item, idx) => {
                     const placeSearchUrl = getNaverPlaceSearchUrl(item.title);
                     const nextItem = idx < dayItems.length - 1 ? dayItems[idx + 1] : null;
+                    const sLatArg = typeof item.lat === 'number' ? item.lat : 'null';
+                    const sLngArg = typeof item.lng === 'number' ? item.lng : 'null';
+                    const dLatArg = (nextItem && typeof nextItem.lat === 'number') ? nextItem.lat : 'null';
+                    const dLngArg = (nextItem && typeof nextItem.lng === 'number') ? nextItem.lng : 'null';
                     const routeConnectorHtml = nextItem ? `
                     <div class="relative flex items-center justify-center py-2">
                         <div class="absolute inset-y-0 left-7 w-0.5 border-l-2 border-dashed border-[#03C75A]/45"></div>
-                        <button type="button" onclick="openNaverRouteBetween('${escapeHTML(item.title)}', '${escapeHTML(nextItem.title)}')" class="relative z-10 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white dark:bg-darkCard hover:bg-[#03C75A]/10 dark:hover:bg-[#03C75A]/20 text-[#02a84b] dark:text-[#23d973] border border-[#03C75A]/40 shadow-xs text-[11px] font-extrabold transition active:scale-95">
+                        <button type="button" onclick="openNaverRouteBetween('${escapeHTML(item.title)}', '${escapeHTML(nextItem.title)}', ${sLatArg}, ${sLngArg}, ${dLatArg}, ${dLngArg})" class="relative z-10 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white dark:bg-darkCard hover:bg-[#03C75A]/10 dark:hover:bg-[#03C75A]/20 text-[#02a84b] dark:text-[#23d973] border border-[#03C75A]/40 shadow-xs text-[11px] font-extrabold transition active:scale-95">
                             <span class="w-4 h-4 rounded-full bg-[#03C75A] text-white text-[9px] font-black inline-flex items-center justify-center">N</span>
                             <span>경로 찾기</span>
                             <span class="text-[10px] font-medium text-slate-400 dark:text-slate-400">(${escapeHTML(item.title)} → ${escapeHTML(nextItem.title)})</span>
@@ -2865,6 +3009,11 @@ function doPost(e) {
             const q = (query || '').trim();
             const qLower = q.toLowerCase();
 
+            // 사용자가 텍스트를 새로 수정하면 이전 자동완성 선택 좌표 초기화
+            if (selectedAutocompletePlace && selectedAutocompletePlace.name !== q) {
+                selectedAutocompletePlace = null;
+            }
+
             const allSaved = [
                 ...(placesData.sights || []).map(p => ({ name: p, cat: '저장 명소', address: '', isNaver: false })),
                 ...(placesData.food || []).map(p => ({ name: p, cat: '저장 맛집', address: '', isNaver: false })),
@@ -2887,111 +3036,16 @@ function doPost(e) {
 
             clearTimeout(naverAutocompleteTimer);
             naverAutocompleteTimer = setTimeout(async () => {
-                const liveResults = [];
-                const cityContext = getEffectiveWeatherCity();
-                const spacedQ = buildKoreanSpacingVariant(q);
-
-                // 1. 네이버 지도 JS SDK Geocoder (원본 검색어 + 여행 도시 조합 병렬 조회)
-                if (window.naver && window.naver.maps && window.naver.maps.Service && !naverAuthFailed) {
-                    const ncpQueries = [q];
-                    if (spacedQ) ncpQueries.push(spacedQ);
-                    if (cityContext && cityContext !== 'Seoul' && !q.includes(cityContext)) {
-                        ncpQueries.push(`${cityContext} ${q}`);
-                    }
-                    const ncpResponses = await Promise.all(ncpQueries.map(nq => geocodeViaNaverSDK(nq)));
-                    ncpResponses.flat().forEach(item => {
-                        autocompleteCoordsTemp[item.name] = { lat: item.lat, lon: item.lon };
-                        autocompleteCoordsTemp[normalizePlaceKey(item.name)] = { lat: item.lat, lon: item.lon };
-                        if (!autocompleteCoordsTemp[normalizePlaceKey(q)]) {
-                            autocompleteCoordsTemp[normalizePlaceKey(q)] = { lat: item.lat, lon: item.lon };
-                        }
-                        if (!liveResults.some(r => r.name === item.name && r.address === item.address)) {
-                            liveResults.push(item);
-                        }
-                    });
-                }
-
-                // 2. 실시간 POI 장소 검색 (상호명·관광지 보완: ArcGIS -> Nominatim)
-                try {
-                    const bias = getCityBiasCoords();
-                    const isKorean = /[가-힣]/.test(q);
-                    const locParam = bias ? `&location=${bias.lon},${bias.lat}` : '';
-                    const langParam = isKorean ? '&langCode=ko' : '';
-                    const arcUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(q)}&f=json&outSR=4326&maxLocations=5&outFields=PlaceName,Place_addr,Match_addr,Country${locParam}${langParam}`;
-                    const arcRes = await fetch(arcUrl);
-                    if (arcRes.ok) {
-                        const arcData = await arcRes.json();
-                        if (Array.isArray(arcData?.candidates)) {
-                            arcData.candidates.forEach(c => {
-                                const primaryName = (c.attributes?.PlaceName || c.address || '').split(',')[0].trim();
-                                const subAddr = c.attributes?.Place_addr || c.attributes?.Match_addr || c.address || '';
-                                const lat = Number(c.location?.y);
-                                const lon = Number(c.location?.x);
-                                if (primaryName && !isNaN(lat) && !isNaN(lon)) {
-                                    autocompleteCoordsTemp[primaryName] = { lat, lon };
-                                    autocompleteCoordsTemp[normalizePlaceKey(primaryName)] = { lat, lon };
-                                    if (!autocompleteCoordsTemp[normalizePlaceKey(q)]) {
-                                        autocompleteCoordsTemp[normalizePlaceKey(q)] = { lat, lon };
-                                    }
-                                    if (!liveResults.some(r => r.name === primaryName)) {
-                                        liveResults.push({
-                                            name: primaryName,
-                                            address: subAddr,
-                                            cat: '네이버 장소',
-                                            lat,
-                                            lon,
-                                            isNaver: true
-                                        });
-                                    }
-                                }
-                            });
-                        }
-                    }
-                } catch (e) {}
-
-                if (liveResults.length < 3) {
-                    try {
-                        const searchTerms = [q];
-                        if (spacedQ) searchTerms.push(spacedQ);
-                        if (cityContext && cityContext !== 'Seoul' && !q.includes(cityContext)) {
-                            searchTerms.push(`${q} ${cityContext}`);
-                        }
-                        const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(searchTerms[0])}&format=json&limit=5&addressdetails=1&accept-language=ko,en`);
-                        const data = await res.json();
-                        if (Array.isArray(data)) {
-                            data.forEach(place => {
-                                const primaryName = place.name || (place.display_name || '').split(',')[0].trim();
-                                const subAddr = (place.display_name || '').split(',').slice(1, 4).join(',').trim();
-                                const lat = parseFloat(place.lat);
-                                const lon = parseFloat(place.lon);
-                                if (primaryName && !isNaN(lat) && !isNaN(lon)) {
-                                    autocompleteCoordsTemp[primaryName] = { lat, lon };
-                                    autocompleteCoordsTemp[normalizePlaceKey(primaryName)] = { lat, lon };
-                                    if (!autocompleteCoordsTemp[normalizePlaceKey(q)]) {
-                                        autocompleteCoordsTemp[normalizePlaceKey(q)] = { lat, lon };
-                                    }
-                                }
-                                if (primaryName && !liveResults.some(r => r.name === primaryName)) {
-                                    liveResults.push({
-                                        name: primaryName,
-                                        address: subAddr,
-                                        cat: '네이버 장소',
-                                        lat,
-                                        lon,
-                                        isNaver: true
-                                    });
-                                }
-                            });
-                        }
-                    } catch (e) {}
-                }
+                const liveResults = await searchPlaceCandidates(q);
 
                 const currentInput = document.getElementById('sched-title-input');
                 if (!currentInput || currentInput.value.trim() !== q) return;
 
                 const merged = [...matchedSaved];
                 liveResults.forEach(lr => {
-                    if (!merged.some(m => m.name === lr.name && m.address === lr.address)) merged.push(lr);
+                    if (!merged.some(m => m.name === lr.name && m.address === lr.address)) {
+                        merged.push(lr);
+                    }
                 });
                 renderAutocompleteDropdown(merged.slice(0, 7));
             }, 220);
@@ -3002,8 +3056,11 @@ function doPost(e) {
             const box = document.getElementById('sched-autocomplete-box');
             if (input) input.value = name;
             if (box) box.classList.add('hidden');
-            if (lat !== null && lon !== null) {
+            if (lat !== null && lon !== null && !isNaN(lat) && !isNaN(lon)) {
+                selectedAutocompletePlace = { name, lat: Number(lat), lng: Number(lon) };
                 savePlaceCoords(name, lat, lon);
+            } else {
+                selectedAutocompletePlace = null;
             }
         }
 
@@ -3028,18 +3085,30 @@ function doPost(e) {
 
             const dayKey = `day${currentDayTab}`;
             if (!schedules[dayKey]) schedules[dayKey] = [];
-            schedules[dayKey].push({ time, title, memo });
+
+            const newItem = { time, title, memo };
+            if (selectedAutocompletePlace && selectedAutocompletePlace.name === title) {
+                newItem.lat = selectedAutocompletePlace.lat;
+                newItem.lng = selectedAutocompletePlace.lng;
+                savePlaceCoords(title, newItem.lat, newItem.lng);
+            }
+            selectedAutocompletePlace = null;
+
+            schedules[dayKey].push(newItem);
             schedules[dayKey].sort((a, b) => a.time.localeCompare(b.time));
 
             safeStorage.setItem('tp_schedules', JSON.stringify(schedules));
             broadcastP2PUpdate('schedules', schedules);
 
-            // 자동완성을 거치지 않고 직접 입력한 장소도 임시 캐시 확인 또는 백그라운드에서 좌표를 미리 확보
-            const existingCoords = getCachedPlaceCoords(title);
-            if (existingCoords) {
-                savePlaceCoords(title, existingCoords.lat, existingCoords.lon);
-            } else {
-                geocodePlaceForNaver(title);
+            // 자동완성을 선택하지 않고 직접 입력한 장소도 여행 도시 기준으로 정확한 좌표를 미리 확보
+            if (typeof newItem.lat !== 'number') {
+                geocodePlaceForNaver(title).then(coord => {
+                    if (coord) {
+                        newItem.lat = coord.lat;
+                        newItem.lng = coord.lon;
+                        safeStorage.setItem('tp_schedules', JSON.stringify(schedules));
+                    }
+                });
             }
 
             renderSchedule();
