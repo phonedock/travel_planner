@@ -1100,7 +1100,7 @@ function doPost(e) {
         let saveBadgeTimer = null;
         let cachedForecastData = null;
         let naverAutocompleteTimer = null;
-        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords_v2')) || {};
+        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords_v3')) || {};
         let selectedAutocompletePlace = null;
         let pendingGeocodePromises = {};
         const DEFAULT_NAVER_NCP_ID = '0mw15vjeea';
@@ -1296,7 +1296,7 @@ function doPost(e) {
             const coords = { lat: Number(lat), lon: Number(lon) };
             placeCoordsCache[name.trim()] = coords;
             placeCoordsCache[normalizePlaceKey(name)] = coords;
-            safeStorage.setItem('tp_place_coords_v2', JSON.stringify(placeCoordsCache));
+            safeStorage.setItem('tp_place_coords_v3', JSON.stringify(placeCoordsCache));
         }
 
         function getCachedPlaceCoords(name) {
@@ -1320,26 +1320,28 @@ function doPost(e) {
                 if (!res.ok) return [];
                 const data = await res.json();
                 if (!Array.isArray(data?.candidates)) return [];
-                return data.candidates.map(c => {
-                    const addrType = c.attributes?.Addr_type || '';
-                    const placeName = (c.attributes?.PlaceName || '').trim();
-                    const fullAddr = (c.attributes?.Place_addr || c.attributes?.Match_addr || c.address || '').trim();
-                    const primaryName = (placeName || fullAddr.split(',')[0] || '').trim();
-                    const lat = Number(c.location?.y);
-                    const lon = Number(c.location?.x);
-                    const isAdminCentroid = ['Locality', 'Subadmin', 'Admin', 'Postal', 'PostalExt'].includes(addrType) && !placeName;
-                    const isPoi = addrType === 'POI' || Boolean(placeName);
-                    return {
-                        name: primaryName,
-                        address: fullAddr,
-                        cat: isPoi ? '네이버 장소' : '네이버 주소',
-                        lat,
-                        lon,
-                        isNaver: true,
-                        isPoi,
-                        isAdminCentroid
-                    };
-                }).filter(item => item.name && !isNaN(item.lat) && !isNaN(item.lon));
+                return data.candidates
+                    .filter(c => (c.score || 0) >= 65)
+                    .map(c => {
+                        const addrType = c.attributes?.Addr_type || '';
+                        const placeName = (c.attributes?.PlaceName || '').trim();
+                        const fullAddr = (c.attributes?.Place_addr || c.attributes?.Match_addr || c.address || '').trim();
+                        const primaryName = (placeName || fullAddr.split(',')[0] || '').trim();
+                        const lat = Number(c.location?.y);
+                        const lon = Number(c.location?.x);
+                        const isAdminCentroid = ['Locality', 'Subadmin', 'Admin', 'Postal', 'PostalExt'].includes(addrType) && !placeName;
+                        const isPoi = addrType === 'POI' || Boolean(placeName);
+                        return {
+                            name: primaryName,
+                            address: fullAddr,
+                            cat: isPoi ? '장소' : '주소',
+                            lat,
+                            lon,
+                            isNaver: true,
+                            isPoi,
+                            isAdminCentroid
+                        };
+                    }).filter(item => item.name && !isNaN(item.lat) && !isNaN(item.lon));
             } catch (e) {
                 return [];
             }
@@ -1369,7 +1371,7 @@ function doPost(e) {
                     return {
                         name: primaryName,
                         address: subAddr,
-                        cat: isPoi ? '네이버 장소' : '네이버 주소',
+                        cat: isPoi ? '장소' : '주소',
                         lat,
                         lon,
                         isNaver: true,
@@ -1380,6 +1382,38 @@ function doPost(e) {
             } catch (e) {
                 return [];
             }
+        }
+
+        function isRelevantPlaceMatch(rawQuery, item) {
+            const normQ = normalizePlaceKey(rawQuery);
+            const normName = normalizePlaceKey(item.name);
+            const normAddr = normalizePlaceKey(item.address || '');
+            const combined = `${normName} ${normAddr}`;
+
+            if (!normQ || !normName) return false;
+            // 원본 검색어가 결과 이름 또는 주소에 직접 포함되면 통과
+            if (normName.includes(normQ) || normAddr.includes(normQ)) return true;
+
+            // 검색어가 도로명/지번 주소(숫자 포함)인 경우 주소 토큰 매칭 허용
+            if (/\d/.test(normQ)) {
+                const tokens = rawQuery.trim().split(/\s+/).map(normalizePlaceKey).filter(t => t.length >= 2);
+                const hitCount = tokens.filter(t => combined.includes(t)).length;
+                if (tokens.length > 0 && hitCount >= Math.ceil(tokens.length * 0.6)) return true;
+            }
+
+            // 행정구역 중심점(예: '부산', '부산광역시')으로 폴백된 경우 검색어 자체가 해당 지역명이 아니면 차단
+            if (item.isAdminCentroid && normName !== normQ) return false;
+
+            // 2글자 이상 핵심 조각 일치율 검사 (도시명만 겹치는 오매칭 차단)
+            if (normQ.length >= 2) {
+                const bigrams = [];
+                for (let i = 0; i < normQ.length - 1; i++) {
+                    bigrams.push(normQ.slice(i, i + 2));
+                }
+                const matched = bigrams.filter(bg => normName.includes(bg)).length;
+                return matched >= Math.max(1, Math.ceil(bigrams.length * 0.5));
+            }
+            return normName.includes(normQ);
         }
 
         async function geocodeViaNaverSDK(query) {
@@ -1444,7 +1478,8 @@ function doPost(e) {
             if (cityPrefixedQ) tasks.push(fetchNominatimCandidates(cityPrefixedQ, bias, 5));
             tasks.push(fetchNominatimCandidates(q, bias, 6));
 
-            const allResults = (await Promise.all(tasks)).flat();
+            const allResults = (await Promise.all(tasks)).flat()
+                .filter(item => isRelevantPlaceMatch(q, item));
 
             // 이름 + 좌표 근접성(350m) 기준 중복 제거 (동명 타지역 장소는 모두 유지)
             const unique = [];
@@ -3003,6 +3038,27 @@ function doPost(e) {
             box.classList.remove('hidden');
         }
 
+        function renderAutocompleteNoResult(query) {
+            const box = document.getElementById('sched-autocomplete-box');
+            if (!box) return;
+            const naverSearchUrl = getNaverPlaceSearchUrl(query);
+            box.innerHTML = `
+                <div class="p-3 text-xs space-y-2">
+                    <p class="text-slate-500 dark:text-slate-400 leading-relaxed">
+                        <strong class="text-slate-700 dark:text-slate-200">'${escapeHTML(query)}'</strong>의 자동완성 결과가 없습니다.<br>
+                        <span class="text-[11px]">상호명 대신 <b>도로명 주소</b>를 입력하면 네이버 지도로 정확히 검색됩니다.</span>
+                    </p>
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                        <a href="${naverSearchUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#03C75A]/15 hover:bg-[#03C75A]/25 text-[#02a84b] dark:text-[#23d973] font-bold text-[11px] transition">
+                            <span>N</span> 네이버 지도에서 주소 찾기 →
+                        </a>
+                        <button type="button" onclick="document.getElementById('sched-autocomplete-box').classList.add('hidden')" class="text-[11px] text-slate-400 hover:text-slate-600 font-semibold px-2 py-1">닫기</button>
+                    </div>
+                </div>
+            `;
+            box.classList.remove('hidden');
+        }
+
         function handlePlaceAutocomplete(query) {
             const box = document.getElementById('sched-autocomplete-box');
             if (!box) return;
@@ -3047,7 +3103,11 @@ function doPost(e) {
                         merged.push(lr);
                     }
                 });
-                renderAutocompleteDropdown(merged.slice(0, 7));
+                if (merged.length > 0) {
+                    renderAutocompleteDropdown(merged.slice(0, 7));
+                } else {
+                    renderAutocompleteNoResult(q);
+                }
             }, 220);
         }
 
