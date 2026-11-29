@@ -215,7 +215,7 @@
                                 <span class="text-blue-500">📍</span>
                             </div>
                             <p id="home-places-total" class="text-xl font-black text-slate-800 dark:text-white leading-tight">0곳</p>
-                            <p class="text-[11px] text-slate-400 mt-1">명소 · 맛집 · 쇼핑</p>
+                            <p class="text-[11px] text-slate-400 mt-1">맛집 · 카페 · 관광지 · 쇼핑</p>
                         </div>
                     </div>
 
@@ -304,33 +304,48 @@
 
                 <!-- TAB 4: 방문 예정 장소 (Places) -->
                 <section id="tab-places" class="tab-content space-y-4">
-                    <!-- 명소 / 관광지 -->
+                    <!-- 맛집 -->
                     <div class="bg-white dark:bg-darkCard rounded-2xl shadow-sm border border-slate-100 dark:border-slate-800/80 p-5 space-y-3">
                         <h3 class="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
-                            <span>🏛️</span> 명소 · 관광지
-                        </h3>
-                        <div id="places-sights" class="flex flex-wrap gap-2"></div>
-                        <div class="flex gap-2 pt-1">
-                            <div class="relative flex-1 min-w-0">
-                                <input type="text" id="new-place-sights" oninput="handleUnifiedAutocomplete('place-sights', this.value)" onfocus="handleUnifiedAutocomplete('place-sights', this.value)" onkeypress="if(event.key==='Enter') addPlace('sights')" placeholder="네이버 지도 장소 검색 또는 명소 입력" autocomplete="off" class="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
-                                <div id="place-autocomplete-sights" class="autocomplete-dropdown hidden"></div>
-                            </div>
-                            <button onclick="addPlace('sights')" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition flex-shrink-0">추가</button>
-                        </div>
-                    </div>
-
-                    <!-- 맛집 / 카페 -->
-                    <div class="bg-white dark:bg-darkCard rounded-2xl shadow-sm border border-slate-100 dark:border-slate-800/80 p-5 space-y-3">
-                        <h3 class="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
-                            <span>🍽️</span> 맛집 · 카페
+                            <span>🍽️</span> 맛집
                         </h3>
                         <div id="places-food" class="flex flex-wrap gap-2"></div>
                         <div class="flex gap-2 pt-1">
                             <div class="relative flex-1 min-w-0">
-                                <input type="text" id="new-place-food" oninput="handleUnifiedAutocomplete('place-food', this.value)" onfocus="handleUnifiedAutocomplete('place-food', this.value)" onkeypress="if(event.key==='Enter') addPlace('food')" placeholder="네이버 지도 장소 검색 또는 맛집·카페 입력" autocomplete="off" class="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
+                                <input type="text" id="new-place-food" oninput="handleUnifiedAutocomplete('place-food', this.value)" onfocus="handleUnifiedAutocomplete('place-food', this.value)" onkeypress="if(event.key==='Enter') addPlace('food')" placeholder="네이버 지도 장소 검색 또는 맛집 입력" autocomplete="off" class="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
                                 <div id="place-autocomplete-food" class="autocomplete-dropdown hidden"></div>
                             </div>
                             <button onclick="addPlace('food')" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition flex-shrink-0">추가</button>
+                        </div>
+                    </div>
+
+                    <!-- 카페 -->
+                    <div class="bg-white dark:bg-darkCard rounded-2xl shadow-sm border border-slate-100 dark:border-slate-800/80 p-5 space-y-3">
+                        <h3 class="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                            <span>☕</span> 카페
+                        </h3>
+                        <div id="places-cafe" class="flex flex-wrap gap-2"></div>
+                        <div class="flex gap-2 pt-1">
+                            <div class="relative flex-1 min-w-0">
+                                <input type="text" id="new-place-cafe" oninput="handleUnifiedAutocomplete('place-cafe', this.value)" onfocus="handleUnifiedAutocomplete('place-cafe', this.value)" onkeypress="if(event.key==='Enter') addPlace('cafe')" placeholder="네이버 지도 장소 검색 또는 카페 입력" autocomplete="off" class="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
+                                <div id="place-autocomplete-cafe" class="autocomplete-dropdown hidden"></div>
+                            </div>
+                            <button onclick="addPlace('cafe')" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition flex-shrink-0">추가</button>
+                        </div>
+                    </div>
+
+                    <!-- 관광지 -->
+                    <div class="bg-white dark:bg-darkCard rounded-2xl shadow-sm border border-slate-100 dark:border-slate-800/80 p-5 space-y-3">
+                        <h3 class="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                            <span>🏛️</span> 관광지
+                        </h3>
+                        <div id="places-sights" class="flex flex-wrap gap-2"></div>
+                        <div class="flex gap-2 pt-1">
+                            <div class="relative flex-1 min-w-0">
+                                <input type="text" id="new-place-sights" oninput="handleUnifiedAutocomplete('place-sights', this.value)" onfocus="handleUnifiedAutocomplete('place-sights', this.value)" onkeypress="if(event.key==='Enter') addPlace('sights')" placeholder="네이버 지도 장소 검색 또는 관광지 입력" autocomplete="off" class="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
+                                <div id="place-autocomplete-sights" class="autocomplete-dropdown hidden"></div>
+                            </div>
+                            <button onclick="addPlace('sights')" class="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold transition flex-shrink-0">추가</button>
                         </div>
                     </div>
 
@@ -1118,8 +1133,9 @@ function doPost(e) {
         const defaultChecklist = [];
 
         const defaultPlaces = {
-            sights: [],
             food: [],
+            cafe: [],
+            sights: [],
             shopping: []
         };
 
@@ -3379,8 +3395,9 @@ function doPost(e) {
             const configs = {
                 'sched-add': { inputId: 'sched-title-input', boxId: 'sched-autocomplete-box', includeSaved: true },
                 'sched-edit': { inputId: 'se-title', boxId: 'se-autocomplete-box', includeSaved: true },
-                'place-sights': { inputId: 'new-place-sights', boxId: 'place-autocomplete-sights', includeSaved: false },
                 'place-food': { inputId: 'new-place-food', boxId: 'place-autocomplete-food', includeSaved: false },
+                'place-cafe': { inputId: 'new-place-cafe', boxId: 'place-autocomplete-cafe', includeSaved: false },
+                'place-sights': { inputId: 'new-place-sights', boxId: 'place-autocomplete-sights', includeSaved: false },
                 'place-shopping': { inputId: 'new-place-shopping', boxId: 'place-autocomplete-shopping', includeSaved: false }
             };
             return configs[context] || null;
@@ -3448,8 +3465,9 @@ function doPost(e) {
             }
 
             const matchedSaved = cfg.includeSaved ? [
-                ...(placesData.sights || []).map(p => ({ name: p, cat: '저장 명소', address: '', isNaver: false })),
                 ...(placesData.food || []).map(p => ({ name: p, cat: '저장 맛집', address: '', isNaver: false })),
+                ...(placesData.cafe || []).map(p => ({ name: p, cat: '저장 카페', address: '', isNaver: false })),
+                ...(placesData.sights || []).map(p => ({ name: p, cat: '저장 관광지', address: '', isNaver: false })),
                 ...(placesData.shopping || []).map(p => ({ name: p, cat: '저장 쇼핑', address: '', isNaver: false }))
             ].filter(item => !qLower || item.name.toLowerCase().includes(qLower)) : [];
 
@@ -3810,7 +3828,7 @@ function doPost(e) {
 
         /* --- 방문 예정 장소 --- */
         function renderPlaces() {
-            const categories = ['sights', 'food', 'shopping'];
+            const categories = ['food', 'cafe', 'sights', 'shopping'];
             let totalPlaces = 0;
 
             categories.forEach(cat => {
@@ -3909,7 +3927,7 @@ function doPost(e) {
                 tripMeta = JSON.parse(JSON.stringify(defaultTripMeta));
                 flightInfo = JSON.parse(JSON.stringify(defaultFlight));
                 checklistData = [];
-                placesData = { sights: [], food: [], shopping: [] };
+                placesData = { food: [], cafe: [], sights: [], shopping: [] };
                 schedules = {};
                 renderAllComponents();
             }
@@ -4194,7 +4212,7 @@ function doPost(e) {
             tripMeta = JSON.parse(JSON.stringify(defaultTripMeta));
             flightInfo = JSON.parse(JSON.stringify(defaultFlight));
             checklistData = [];
-            placesData = { sights: [], food: [], shopping: [] };
+            placesData = { food: [], cafe: [], sights: [], shopping: [] };
             schedules = {};
             currentDayTab = 1;
 
@@ -4254,7 +4272,7 @@ function doPost(e) {
         });
 
         document.addEventListener('click', (e) => {
-            ['sched-add', 'sched-edit', 'place-sights', 'place-food', 'place-shopping'].forEach(ctx => {
+            ['sched-add', 'sched-edit', 'place-food', 'place-cafe', 'place-sights', 'place-shopping'].forEach(ctx => {
                 const cfg = getAutocompleteConfig(ctx);
                 if (!cfg) return;
                 const box = document.getElementById(cfg.boxId);
