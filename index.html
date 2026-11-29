@@ -382,6 +382,32 @@
                             <input type="text" id="naver-ncp-id-input" placeholder="NCP Client ID 입력 (선택 사항)" class="flex-1 text-xs border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50 dark:bg-slate-800 dark:text-white outline-none focus:border-[#03C75A]">
                             <button onclick="saveNaverClientId()" class="bg-[#03C75A] hover:bg-[#02b350] text-white px-4 py-2 rounded-xl text-xs font-bold transition">저장</button>
                         </div>
+
+                        <!-- 주소 검색 위치 기준 옵션 -->
+                        <div class="pt-3 mt-1 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <span class="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                        <span>🧭</span> 주소 검색 위치 기준
+                                    </span>
+                                    <p id="search-bias-desc" class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                        켜짐: 설정된 여행지 위치 기준으로 자동완성 검색
+                                    </p>
+                                </div>
+                                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                                    <input type="checkbox" id="search-bias-trip-toggle" onchange="toggleSearchLocationBias(this.checked)" class="sr-only peer" checked>
+                                    <div class="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#03C75A]"></div>
+                                </label>
+                            </div>
+                            <div class="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/70 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-700/70">
+                                <span id="search-bias-status-text" class="text-[11px] font-bold text-[#02a84b] dark:text-[#23d973] truncate">
+                                    📍 현재 기준: 여행지 위치
+                                </span>
+                                <button type="button" id="btn-refresh-user-geo" onclick="requestUserGeolocation(true)" class="hidden px-2.5 py-1 bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 rounded-lg text-[10px] font-bold flex-shrink-0 transition">
+                                    내 위치 갱신
+                                </button>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- 구글 드라이브 백업 & 실시간 동기화 -->
@@ -1118,6 +1144,9 @@ function doPost(e) {
         const DEFAULT_NAVER_NCP_ID = '0mw15vjeea';
         let naverNcpClientId = safeStorage.getItem('tp_naver_ncp_id') || DEFAULT_NAVER_NCP_ID;
         let naverAuthFailed = false;
+        let useTripLocationForSearch = safeStorage.getItem('tp_search_bias_trip') !== 'false';
+        let userCurrentLocation = null;
+        let userGeoStatus = 'idle'; // 'idle' | 'loading' | 'granted' | 'denied'
 
         /* --- 구글 드라이브 웹 앱 서버 백업 & 자동 동기화 상태 변수 --- */
         const DEFAULT_GDRIVE_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzT5kM-P7u1oKNJNXcuhSTYgX57j_RpyPdPy8-Qk-BfsTEL4xmhygER-lf02jLPRTE7/exec';
@@ -1249,6 +1278,91 @@ function doPost(e) {
             showToast('네이버 지도 Client ID가 저장되었습니다.');
         }
 
+        /* --- 주소 검색 위치 기준 (여행지 위치 vs 내 현재 위치) --- */
+        function initSearchLocationBias() {
+            const toggle = document.getElementById('search-bias-trip-toggle');
+            if (toggle) toggle.checked = useTripLocationForSearch;
+            updateSearchLocationBiasUI();
+            if (!useTripLocationForSearch) {
+                requestUserGeolocation(false);
+            }
+        }
+
+        function updateSearchLocationBiasUI() {
+            const descEl = document.getElementById('search-bias-desc');
+            const statusEl = document.getElementById('search-bias-status-text');
+            const refreshBtn = document.getElementById('btn-refresh-user-geo');
+            const city = getEffectiveWeatherCity();
+
+            if (useTripLocationForSearch) {
+                if (descEl) descEl.textContent = '켜짐: 설정된 여행지 위치 기준으로 자동완성 검색';
+                if (statusEl) {
+                    statusEl.textContent = `📍 여행지 위치 기준 (${city})`;
+                    statusEl.className = 'text-[11px] font-bold text-[#02a84b] dark:text-[#23d973] truncate';
+                }
+                if (refreshBtn) refreshBtn.classList.add('hidden');
+            } else {
+                if (descEl) descEl.textContent = '꺼짐: 현재 내 GPS 위치 기준으로 자동완성 검색';
+                if (refreshBtn) refreshBtn.classList.remove('hidden');
+                if (statusEl) {
+                    if (userGeoStatus === 'loading') {
+                        statusEl.textContent = '📡 내 현재 위치 권한 확인 중...';
+                        statusEl.className = 'text-[11px] font-bold text-blue-600 dark:text-blue-400 truncate';
+                    } else if (userGeoStatus === 'granted' && userCurrentLocation) {
+                        statusEl.textContent = `🛰️ 내 현재 위치 기준 (${userCurrentLocation.lat.toFixed(3)}, ${userCurrentLocation.lon.toFixed(3)})`;
+                        statusEl.className = 'text-[11px] font-bold text-blue-600 dark:text-blue-400 truncate';
+                    } else if (userGeoStatus === 'denied') {
+                        statusEl.textContent = '⚠️ 위치 권한 거부됨 (브라우저 위치 권한을 허용해 주세요)';
+                        statusEl.className = 'text-[11px] font-bold text-amber-600 dark:text-amber-400 truncate';
+                    } else {
+                        statusEl.textContent = '🛰️ 내 현재 위치 대기 중';
+                        statusEl.className = 'text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate';
+                    }
+                }
+            }
+        }
+
+        function toggleSearchLocationBias(useTrip) {
+            useTripLocationForSearch = Boolean(useTrip);
+            safeStorage.setItem('tp_search_bias_trip', String(useTripLocationForSearch));
+            if (useTripLocationForSearch) {
+                updateSearchLocationBiasUI();
+                showToast(`주소 검색 기준이 여행지(${getEffectiveWeatherCity()}) 위치로 설정되었습니다.`);
+            } else {
+                requestUserGeolocation(true);
+            }
+        }
+
+        function requestUserGeolocation(manual = false) {
+            if (!navigator.geolocation) {
+                userGeoStatus = 'denied';
+                updateSearchLocationBiasUI();
+                if (manual) showToast('이 브라우저는 위치 권한(GPS)을 지원하지 않습니다.', true);
+                return;
+            }
+            userGeoStatus = 'loading';
+            updateSearchLocationBiasUI();
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    userCurrentLocation = {
+                        lat: pos.coords.latitude,
+                        lon: pos.coords.longitude
+                    };
+                    userGeoStatus = 'granted';
+                    updateSearchLocationBiasUI();
+                    if (manual) showToast('내 현재 위치 권한이 허용되어 현재 위치 기준으로 검색됩니다.');
+                },
+                (err) => {
+                    console.warn('Geolocation error:', err);
+                    userGeoStatus = 'denied';
+                    updateSearchLocationBiasUI();
+                    if (manual) showToast('위치 권한을 가져올 수 없습니다. 브라우저 주소창에서 위치 권한을 허용해 주세요.', true);
+                },
+                { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+            );
+        }
+
         function normalizePlaceKey(name) {
             return (name || '').trim().toLowerCase().replace(/\s+/g, '');
         }
@@ -1337,6 +1451,18 @@ function doPost(e) {
         }
 
         function getSmartBiasContext() {
+            // 옵션 꺼짐: 내 현재 위치(GPS) 기준 검색
+            if (!useTripLocationForSearch) {
+                if (userCurrentLocation && !isNaN(userCurrentLocation.lat) && !isNaN(userCurrentLocation.lon)) {
+                    return { city: '', lat: userCurrentLocation.lat, lon: userCurrentLocation.lon };
+                }
+                if (userGeoStatus === 'idle') {
+                    requestUserGeolocation(false);
+                }
+                return { city: '', lat: null, lon: null };
+            }
+
+            // 옵션 켜짐: 여행지 위치 기준 검색
             const metaCity = (tripMeta?.city || '').trim();
             if (metaCity && metaCity !== 'Seoul') {
                 const preset = resolvePresetLocation(metaCity);
@@ -1491,14 +1617,18 @@ function doPost(e) {
                 const matched = bigrams.filter(bg => normName.includes(bg)).length;
                 return matched >= Math.max(1, Math.ceil(bigrams.length * 0.5));
             }
-            return normName.includes(normQ);
+            return false;
         }
 
-        async function geocodeViaNaverSDK(query) {
+        async function geocodeViaNaverSDK(query, bias = null) {
             if (!(window.naver && window.naver.maps && window.naver.maps.Service && !naverAuthFailed)) return [];
             return new Promise((resolve) => {
                 try {
-                    window.naver.maps.Service.geocode({ query }, (status, response) => {
+                    const reqOptions = { query };
+                    if (bias && !isNaN(bias.lat) && !isNaN(bias.lon) && window.naver.maps.LatLng) {
+                        reqOptions.coordinate = new window.naver.maps.LatLng(bias.lat, bias.lon);
+                    }
+                    window.naver.maps.Service.geocode(reqOptions, (status, response) => {
                         if (status === window.naver.maps.Service.Status.OK && response?.v2?.addresses?.length > 0) {
                             const list = response.v2.addresses.map(addr => {
                                 const bldgEl = (addr.addressElements || []).find(el => Array.isArray(el.types) && el.types.includes('BUILDING_NAME') && el.longName);
@@ -1545,8 +1675,8 @@ function doPost(e) {
             const tasks = [];
             // 1. 네이버 Maps SDK Geocoder
             if (window.naver && window.naver.maps && window.naver.maps.Service && !naverAuthFailed) {
-                if (cityPrefixedQ) tasks.push(geocodeViaNaverSDK(cityPrefixedQ));
-                tasks.push(geocodeViaNaverSDK(q));
+                if (cityPrefixedQ) tasks.push(geocodeViaNaverSDK(cityPrefixedQ, bias));
+                tasks.push(geocodeViaNaverSDK(q, bias));
             }
             // 2. ArcGIS (여행 도시 조합 우선 + 원본 + 띄어쓰기/지점명 보정 병렬 조회)
             if (cityPrefixedQ) tasks.push(fetchArcGISCandidates(cityPrefixedQ, bias, 6));
@@ -1684,54 +1814,64 @@ function doPost(e) {
             const encStartName = encodeURIComponent(startText).replace(/\+/g, '%20');
             const encEndName = encodeURIComponent(endText).replace(/\+/g, '%20');
 
-            if (isMobile) {
-                const routeParams = [];
-                if (startCoord) {
-                    routeParams.push(`slat=${startCoord.lat}`, `slng=${startCoord.lon}`);
-                }
-                routeParams.push(`sname=${encStartName}`);
-                if (endCoord) {
-                    routeParams.push(`dlat=${endCoord.lat}`, `dlng=${endCoord.lon}`);
-                }
-                routeParams.push(`dname=${encEndName}`, 'appname=travel.planner.v1');
-                const queryStr = routeParams.join('&');
+            // EPSG:3857 (Web Mercator) 변환 - 네이버 지도 최신 길찾기(/p/directions) 규격
+            const toMercator = (lat, lon) => {
+                const x = lon * 20037508.34 / 180;
+                let y = Math.log(Math.tan((90 + lat) * Math.PI / 360)) / (Math.PI / 180);
+                y = y * 20037508.34 / 180;
+                return `${x.toFixed(6)},${y.toFixed(6)}`;
+            };
 
-                if (/Android/i.test(navigator.userAgent)) {
-                    window.location.href = `intent://route/public?${queryStr}#Intent;scheme=nmap;package=com.nhn.android.nmap;end`;
-                } else {
-                    window.location.href = `nmap://route/public?${queryStr}`;
+            const startSegment = startCoord
+                ? `${toMercator(startCoord.lat, startCoord.lon)},${encStartName},,PLACE_POI`
+                : '-';
+            const endSegment = endCoord
+                ? `${toMercator(endCoord.lat, endCoord.lon)},${encEndName},,PLACE_POI`
+                : '-';
+            const directionsWebUrl = `https://map.naver.com/p/directions/${startSegment}/${endSegment}/-/transit?c=13.00,0,0,0,dh`;
+
+            // 좌표 미확보 장소가 있을 경우 길찾기 입력창에 바로 붙여넣을 수 있도록 클립보드 복사 및 안내
+            const missingNames = [];
+            if (!startCoord) missingNames.push(startText);
+            if (!endCoord) missingNames.push(endText);
+            if (missingNames.length > 0) {
+                try {
+                    const tempInput = document.createElement('input');
+                    tempInput.value = missingNames[0];
+                    document.body.appendChild(tempInput);
+                    tempInput.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(tempInput);
+                } catch (e) {}
+                showToast(`길찾기 화면을 열었습니다. '${missingNames[0]}'이(가) 복사되었으니 입력창에 붙여넣어 주세요.`);
+            }
+
+            if (isMobile) {
+                // 네이버 지도 앱 스킴은 도착지 좌표(dlat/dlng)가 필수이므로, 확보된 경우에만 앱 단독 호출
+                if (endCoord) {
+                    const routeParams = [];
+                    if (startCoord) {
+                        routeParams.push(`slat=${startCoord.lat}`, `slng=${startCoord.lon}`);
+                    }
+                    routeParams.push(`sname=${encStartName}`);
+                    routeParams.push(`dlat=${endCoord.lat}`, `dlng=${endCoord.lon}`);
+                    routeParams.push(`dname=${encEndName}`, 'appname=travel.planner.v1');
+                    const queryStr = routeParams.join('&');
+
+                    if (/Android/i.test(navigator.userAgent)) {
+                        window.location.href = `intent://route/public?${queryStr}#Intent;scheme=nmap;package=com.nhn.android.nmap;end`;
+                    } else {
+                        window.location.href = `nmap://route/public?${queryStr}`;
+                    }
+                    return;
                 }
+                // 도착지 좌표가 미확보된 경우 일반 지도 홈 대신 네이버 길찾기 입력 화면으로 바로 이동
+                window.location.href = directionsWebUrl;
                 return;
             }
 
-            // 데스크톱 브라우저: 네이버 지도 길찾기 웹 (좌표 일부/전체 미확보 시에도 검색창이 아닌 길찾기 화면으로 직접 연결)
-            if (startCoord && endCoord) {
-                const toMercator = (lat, lon) => {
-                    const x = lon * 20037508.34 / 180;
-                    let y = Math.log(Math.tan((90 + lat) * Math.PI / 360)) / (Math.PI / 180);
-                    y = y * 20037508.34 / 180;
-                    return `${x.toFixed(6)},${y.toFixed(6)}`;
-                };
-                const sMerc = toMercator(startCoord.lat, startCoord.lon);
-                const eMerc = toMercator(endCoord.lat, endCoord.lon);
-                const webUrl = `https://map.naver.com/p/directions/${sMerc},${encStartName},,PLACE_POI/${eMerc},${encEndName},,PLACE_POI/-/transit?c=13.00,0,0,0,dh`;
-                window.open(webUrl, '_blank', 'noopener,noreferrer');
-            } else {
-                const params = new URLSearchParams();
-                if (startCoord) {
-                    params.set('slng', String(startCoord.lon));
-                    params.set('slat', String(startCoord.lat));
-                }
-                params.set('stext', startText);
-                if (endCoord) {
-                    params.set('elng', String(endCoord.lon));
-                    params.set('elat', String(endCoord.lat));
-                }
-                params.set('etext', endText);
-                params.set('menu', 'route');
-                params.set('pathType', '1');
-                window.open(`https://map.naver.com/index.nhn?${params.toString()}`, '_blank', 'noopener,noreferrer');
-            }
+            // 데스크톱 브라우저: 좌표 확보 여부와 무관하게 항상 네이버 지도 길찾기(대중교통) 화면으로 직접 연결
+            window.open(directionsWebUrl, '_blank', 'noopener,noreferrer');
         }
 
         /* --- 여행 기본 정보 UI 및 목적지 연동 --- */
@@ -1773,6 +1913,7 @@ function doPost(e) {
             if (settingsTitle) settingsTitle.textContent = title;
             if (settingsCity) settingsCity.textContent = city;
             if (settingsDays) settingsDays.textContent = `${days}일`;
+            updateSearchLocationBiasUI();
 
             if (homeSelect) {
                 const hasOption = Array.from(homeSelect.options).some(o => o.value === city);
@@ -3991,6 +4132,7 @@ function doPost(e) {
         window.addEventListener('DOMContentLoaded', () => {
             initTheme();
             initNaverMapSDK();
+            initSearchLocationBias();
             initGoogleDriveSync();
             renderAllComponents();
             fetchDestinationWeather();
