@@ -1028,9 +1028,9 @@ function getSortedBackupFiles(folder) {
 }
 
 function doGet(e) {
+  const cb = e && e.parameter && e.parameter.callback;
   const folder = getOrCreateFolder();
   const list = getSortedBackupFiles(folder);
-  const cb = e && e.parameter && e.parameter.callback;
   if (list.length === 0) {
     const errOut = JSON.stringify({ ok: false, error: 'NO_BACKUP' });
     return cb
@@ -1148,7 +1148,7 @@ function doPost(e) {
         let saveBadgeTimer = null;
         let cachedForecastData = null;
         let autocompleteTimers = {};
-        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords_v3')) || {};
+        let placeCoordsCache = JSON.parse(safeStorage.getItem('tp_place_coords_v5')) || {};
         let selectedPlaceByContext = {};
         let pendingGeocodePromises = {};
         const DEFAULT_NAVER_NCP_ID = '0mw15vjeea';
@@ -1160,7 +1160,7 @@ function doPost(e) {
         let showScheduleRoutes = safeStorage.getItem('tp_show_schedule_routes') !== 'false';
 
         /* --- 구글 드라이브 웹 앱 서버 백업 & 자동 동기화 상태 변수 --- */
-        const DEFAULT_GDRIVE_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzT5kM-P7u1oKNJNXcuhSTYgX57j_RpyPdPy8-Qk-BfsTEL4xmhygER-lf02jLPRTE7/exec';
+        const DEFAULT_GDRIVE_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbyAwR13jHXf5JoXPBB_MIfUGLdCygF7KQkN8Ft3pspNijBR92JGq_W1KB3feysOheLi/exec';
         const GDRIVE_FOLDER_NAME = '여행 사이트 백업';
         const GDRIVE_SYNC_FILENAME = 'travel_planner_db.json';
         let gdriveAutoSync = safeStorage.getItem('tp_gdrive_autosync') === 'true';
@@ -1394,10 +1394,45 @@ function doPost(e) {
             return stripped && stripped !== query.trim() ? stripped : '';
         }
 
+        function extractBranchAreaKeywords(query) {
+            if (!query) return [];
+            const tokens = query.trim().split(/\s+/);
+            const keywords = [];
+            const cityPrefixRe = /^(서울|부산|대구|인천|광주|대전|울산|세종|제주|경기|강원|충북|충남|전북|전남|경북|경남)/;
+
+            tokens.forEach((tok, idx) => {
+                if (/^(본점|직영점|직영|분점|지점|\d+호점)$/.test(tok)) return;
+                if (/[가-힣0-9]{2,}점$/.test(tok)) {
+                    let core = tok.replace(/점$/, '');
+                    const withoutCity = core.replace(cityPrefixRe, '');
+                    if (withoutCity.length >= 2) core = withoutCity;
+                    if (core.length >= 2) keywords.push(core);
+                } else if (/[가-힣]{2,}(동|구|읍|면|역)$/.test(tok)) {
+                    const core = tok.replace(/(동|구|읍|면|역)$/, '');
+                    if (core.length >= 2) keywords.push(core);
+                } else if (idx >= 1 && tok.length >= 2 && cityPrefixRe.test(tok)) {
+                    // 예: '시골통돼지볶음 부산연산'처럼 '점' 입력 전에도 '연산' 추출
+                    const withoutCity = tok.replace(cityPrefixRe, '');
+                    if (withoutCity.length >= 2) keywords.push(withoutCity);
+                }
+            });
+            return [...new Set(keywords)];
+        }
+
+        function extractDongHint(address) {
+            if (!address) return '';
+            const dongMatch = address.match(/([가-힣0-9]+(?:동|읍|면|가))(?:\s|,|$)/);
+            if (dongMatch) return dongMatch[1];
+            const guMatch = address.match(/([가-힣]+(?:구|군))(?:\s|,|$)/);
+            return guMatch ? guMatch[1] : '';
+        }
+
         async function fetchPhotonCandidates(query, bias, limit = 5) {
             if (!query) return [];
             try {
-                const biasParam = (bias && !isNaN(bias.lat) && !isNaN(bias.lon)) ? `&lat=${bias.lat}&lon=${bias.lon}` : '';
+                const biasParam = (bias && !isNaN(bias.lat) && !isNaN(bias.lon))
+                    ? `&lat=${bias.lat}&lon=${bias.lon}`
+                    : '';
                 const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=${limit}${biasParam}`);
                 if (!res.ok) return [];
                 const data = await res.json();
@@ -1405,17 +1440,19 @@ function doPost(e) {
                 return data.features.map(f => {
                     const p = f.properties || {};
                     const coords = f.geometry?.coordinates || [];
-                    const name = (p.name || p.street || '').trim();
-                    const addrParts = [p.state, p.city, p.district, p.street].filter(Boolean);
+                    const lon = Number(coords[0]);
+                    const lat = Number(coords[1]);
+                    const name = (p.name || p.street || p.city || '').trim();
+                    const addrParts = [p.state, p.city, p.district, p.street, p.housenumber].filter(Boolean);
                     const osmKey = p.osm_key || '';
-                    const isPoi = ['railway', 'public_transport', 'tourism', 'amenity', 'leisure', 'shop', 'building', 'aeroway', 'natural'].includes(osmKey);
-                    const isAdminCentroid = osmKey === 'place' || osmKey === 'boundary';
+                    const isPoi = ['railway', 'public_transport', 'tourism', 'amenity', 'leisure', 'shop', 'building', 'aeroway'].includes(osmKey);
+                    const isAdminCentroid = osmKey === 'boundary' || p.type === 'city' || p.type === 'state';
                     return {
                         name,
                         address: addrParts.join(' '),
                         cat: isPoi ? '장소' : '주소',
-                        lat: Number(coords[1]),
-                        lon: Number(coords[0]),
+                        lat,
+                        lon,
                         isNaver: true,
                         isPoi,
                         isAdminCentroid
@@ -1511,7 +1548,7 @@ function doPost(e) {
             const coords = { lat: Number(lat), lon: Number(lon) };
             placeCoordsCache[name.trim()] = coords;
             placeCoordsCache[normalizePlaceKey(name)] = coords;
-            safeStorage.setItem('tp_place_coords_v3', JSON.stringify(placeCoordsCache));
+            safeStorage.setItem('tp_place_coords_v5', JSON.stringify(placeCoordsCache));
         }
 
         function getCachedPlaceCoords(name) {
@@ -1679,6 +1716,8 @@ function doPost(e) {
             const city = (ctx.city || '').trim();
             const spacedQ = buildKoreanSpacingVariant(q);
             const strippedQ = stripBranchSuffix(q);
+            const branchKeywords = extractBranchAreaKeywords(q);
+            const brandWithoutBranch = q.replace(/\s+[가-힣0-9]+점$/g, '').trim();
             const hasCityInQuery = Boolean(city && city !== 'Seoul' && q.includes(city));
             const cityPrefixedQ = (city && city !== 'Seoul' && !hasCityInQuery) ? `${city} ${q}` : '';
             const explicitAdminQuery = /(구|군|시|도)$/.test(q);
@@ -1689,9 +1728,15 @@ function doPost(e) {
                 if (cityPrefixedQ) tasks.push(geocodeViaNaverSDK(cityPrefixedQ, bias));
                 tasks.push(geocodeViaNaverSDK(q, bias));
             }
-            // 2. ArcGIS (여행 도시 조합 우선 + 원본 + 띄어쓰기/지점명 보정 병렬 조회)
+            // 2. ArcGIS (지점/지역 키워드가 있으면 해당 동·지역 조합으로 정밀 검색 병행)
             if (cityPrefixedQ) tasks.push(fetchArcGISCandidates(cityPrefixedQ, bias, 6));
             tasks.push(fetchArcGISCandidates(q, bias, 8));
+            if (branchKeywords.length > 0 && brandWithoutBranch && brandWithoutBranch !== q) {
+                const area = branchKeywords[0];
+                const areaPrefix = (city && city !== 'Seoul') ? `${city} ${area}동` : `${area}동`;
+                tasks.push(fetchArcGISCandidates(`${areaPrefix} ${brandWithoutBranch}`, bias, 6));
+                tasks.push(fetchArcGISCandidates(`${brandWithoutBranch} ${area}`, bias, 6));
+            }
             if (spacedQ) tasks.push(fetchArcGISCandidates(spacedQ, bias, 4));
             if (strippedQ) tasks.push(fetchArcGISCandidates(city && !hasCityInQuery ? `${city} ${strippedQ}` : strippedQ, bias, 4));
 
@@ -1702,25 +1747,51 @@ function doPost(e) {
             tasks.push(fetchWikiKoCandidates(q));
 
             const allResults = (await Promise.all(tasks)).flat()
-                .filter(item => isRelevantPlaceMatch(q, item) || (strippedQ && isRelevantPlaceMatch(strippedQ, item)));
+                .filter(item => isRelevantPlaceMatch(q, item)
+                    || (strippedQ && isRelevantPlaceMatch(strippedQ, item))
+                    || (brandWithoutBranch && brandWithoutBranch !== q && isRelevantPlaceMatch(brandWithoutBranch, item)));
 
-            // 이름 + 좌표 근접성(350m) 기준 중복 제거 (동명 타지역 장소는 모두 유지)
+            // 이름 + 좌표 근접성(350m) 기준 중복 제거 (동명 타지역·타지점 장소는 모두 유지, 네이버 지역 검색 우선)
             const unique = [];
             allResults.forEach(item => {
                 const normName = normalizePlaceKey(item.name);
+                const hasCoord = typeof item.lat === 'number' && typeof item.lon === 'number' && !isNaN(item.lat) && !isNaN(item.lon);
                 const dupIdx = unique.findIndex(u => {
                     const sameName = normalizePlaceKey(u.name) === normName;
-                    const dist = haversineKm(u.lat, u.lon, item.lat, item.lon);
-                    return (sameName && dist < 0.35) || dist < 0.08;
+                    const uHasCoord = typeof u.lat === 'number' && typeof u.lon === 'number' && !isNaN(u.lat) && !isNaN(u.lon);
+                    if (hasCoord && uHasCoord) {
+                        const dist = haversineKm(u.lat, u.lon, item.lat, item.lon);
+                        return (sameName && dist < 0.35) || dist < 0.08;
+                    }
+                    return sameName && normalizePlaceKey(u.address) === normalizePlaceKey(item.address);
                 });
                 if (dupIdx === -1) {
                     unique.push(item);
-                } else if (item.isPoi && !unique[dupIdx].isPoi) {
+                } else if (
+                    (item.isNaverLocal && !unique[dupIdx].isNaverLocal) ||
+                    (!unique[dupIdx].isNaverLocal && item.isPoi && !unique[dupIdx].isPoi)
+                ) {
                     unique[dupIdx] = item;
                 }
             });
 
-            // 여행 도시 근접도 · POI 우선순위 · 이름 일치도 기반 정렬
+            // 동일 상호명이 여러 지점(동/구)으로 검색된 경우 동·구 이름을 표시용 이름에 병기
+            const nameCounts = {};
+            unique.forEach(item => {
+                const k = normalizePlaceKey(item.name);
+                nameCounts[k] = (nameCounts[k] || 0) + 1;
+            });
+            unique.forEach(item => {
+                const k = normalizePlaceKey(item.name);
+                const dongHint = extractDongHint(item.address);
+                if (nameCounts[k] > 1 && dongHint && !item.name.includes(dongHint)) {
+                    item.displayName = `${item.name} (${dongHint})`;
+                } else {
+                    item.displayName = item.name;
+                }
+            });
+
+            // 여행 도시 근접도 · 지점/지역 키워드 일치 · 네이버 지역 검색 우선순위 기반 정렬
             const normQ = normalizePlaceKey(q);
             const cityKeyword = (city && city !== 'Seoul') ? city.replace(/(광역시|특별시|시)$/g, '') : '';
 
@@ -1729,8 +1800,24 @@ function doPost(e) {
                 const normName = normalizePlaceKey(item.name);
                 const addrText = `${item.name} ${item.address || ''}`;
 
+                if (item.isNaverLocal) score += 600;
+
                 if (normName === normQ) score += 320;
                 else if (normName.includes(normQ) || normQ.includes(normName)) score += 140;
+
+                // 사용자가 지점명(예: 부산연산점 -> 연산)을 명시한 경우 해당 지역 일치 여부를 최우선 반영
+                if (branchKeywords.length > 0) {
+                    const matchedBranch = branchKeywords.some(kw => addrText.includes(kw));
+                    if (matchedBranch) {
+                        score += 1200;
+                        item._branchMismatch = false;
+                    } else {
+                        score -= 1200;
+                        item._branchMismatch = true;
+                    }
+                } else {
+                    item._branchMismatch = false;
+                }
 
                 if (item.isPoi) score += 280;
                 if (item.isAdminCentroid && !explicitAdminQuery) score -= 480;
@@ -1738,7 +1825,7 @@ function doPost(e) {
                 if (cityKeyword && addrText.includes(cityKeyword)) {
                     score += 650;
                 }
-                if (bias) {
+                if (bias && typeof item.lat === 'number' && typeof item.lon === 'number' && !isNaN(item.lat) && !isNaN(item.lon)) {
                     const dist = haversineKm(bias.lat, bias.lon, item.lat, item.lon);
                     if (dist <= 25) score += 700;
                     else if (dist <= 60) score += 350;
@@ -1765,6 +1852,11 @@ function doPost(e) {
                 const trimmed = placeName.trim();
                 const candidates = await searchPlaceCandidates(trimmed);
                 const top = candidates[0];
+
+                // 사용자가 특정 지점(예: 부산연산점)을 명시했는데 해당 지점과 일치하는 후보가 없으면 타지점(남천점 등)으로 오안내하지 않음
+                if (top && top._branchMismatch) {
+                    return null;
+                }
 
                 // 해운대 등 주요 관광지 키워드인데 검색 결과가 행정구역 중심점(산/외곽)뿐이면 내장 핵심 좌표 우선 적용
                 const preset = resolvePresetLocation(trimmed);
@@ -3302,18 +3394,21 @@ function doPost(e) {
                 box.classList.add('hidden');
                 return;
             }
-            box.innerHTML = suggestions.map(item => `
-                <div onclick="selectAutocompleteFor('${context}', '${escapeHTML(item.name)}', ${item.lat ?? 'null'}, ${item.lon ?? 'null'})" class="px-3.5 py-2.5 text-xs hover:bg-[#03C75A]/10 dark:hover:bg-slate-700 cursor-pointer flex justify-between items-center gap-2 border-b last:border-b-0 border-slate-100 dark:border-slate-700/60">
+            box.innerHTML = suggestions.map(item => {
+                const shownName = item.displayName || item.name;
+                return `
+                <div onclick="selectAutocompleteFor('${context}', '${escapeHTML(shownName)}', ${item.lat ?? 'null'}, ${item.lon ?? 'null'})" class="px-3.5 py-2.5 text-xs hover:bg-[#03C75A]/10 dark:hover:bg-slate-700 cursor-pointer flex justify-between items-center gap-2 border-b last:border-b-0 border-slate-100 dark:border-slate-700/60">
                     <div class="min-w-0 flex-1">
                         <div class="font-bold text-slate-800 dark:text-slate-100 truncate flex items-center gap-1.5">
                             ${item.isNaver ? `<span class="w-3.5 h-3.5 rounded-xs bg-[#03C75A] text-white text-[9px] font-black inline-flex items-center justify-center flex-shrink-0">N</span>` : ''}
-                            <span class="truncate">${escapeHTML(item.name)}</span>
+                            <span class="truncate">${escapeHTML(shownName)}</span>
                         </div>
                         ${item.address ? `<div class="text-[10px] text-slate-400 truncate mt-0.5">${escapeHTML(item.address)}</div>` : ''}
                     </div>
                     <span class="text-[10px] px-2 py-0.5 rounded-full flex-shrink-0 ${item.isNaver ? 'bg-[#03C75A]/15 text-[#02a84b] dark:text-[#23d973] font-bold' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}">${escapeHTML(item.cat)}</span>
                 </div>
-            `).join('');
+            `;
+            }).join('');
             box.classList.remove('hidden');
         }
 
