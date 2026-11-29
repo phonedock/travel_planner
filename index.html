@@ -250,10 +250,20 @@
 
                 <!-- TAB 2: 상세 스케줄 (Schedule) -->
                 <section id="tab-schedule" class="tab-content space-y-4">
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between gap-2">
                         <h2 class="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                             <span>🗓️</span> 일일 상세 스케줄
                         </h2>
+                        <label class="inline-flex items-center gap-2 cursor-pointer bg-white dark:bg-darkCard px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 shadow-2xs select-none flex-shrink-0">
+                            <span class="text-[11px] font-extrabold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                                <span class="w-3.5 h-3.5 rounded-full bg-[#03C75A] text-white text-[9px] font-black inline-flex items-center justify-center">N</span>
+                                경로 찾기
+                            </span>
+                            <div class="relative inline-flex items-center">
+                                <input type="checkbox" id="schedule-route-toggle" onchange="toggleScheduleRoutes(this.checked)" class="sr-only peer" checked>
+                                <div class="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#03C75A]"></div>
+                            </div>
+                        </label>
                     </div>
 
                     <!-- 일차 탭 및 + / - 일수 조절 버튼 -->
@@ -1147,6 +1157,7 @@ function doPost(e) {
         let useTripLocationForSearch = safeStorage.getItem('tp_search_bias_trip') !== 'false';
         let userCurrentLocation = null;
         let userGeoStatus = 'idle'; // 'idle' | 'loading' | 'granted' | 'denied'
+        let showScheduleRoutes = safeStorage.getItem('tp_show_schedule_routes') !== 'false';
 
         /* --- 구글 드라이브 웹 앱 서버 백업 & 자동 동기화 상태 변수 --- */
         const DEFAULT_GDRIVE_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzT5kM-P7u1oKNJNXcuhSTYgX57j_RpyPdPy8-Qk-BfsTEL4xmhygER-lf02jLPRTE7/exec';
@@ -3041,6 +3052,13 @@ function doPost(e) {
         }
 
         /* --- 일일 상세 스케줄 로직 --- */
+        function toggleScheduleRoutes(enabled) {
+            showScheduleRoutes = Boolean(enabled);
+            safeStorage.setItem('tp_show_schedule_routes', String(showScheduleRoutes));
+            renderSchedule();
+            showToast(showScheduleRoutes ? '일정 간 경로 찾기 버튼이 표시됩니다.' : '일정 간 경로 찾기 버튼을 숨겼습니다.');
+        }
+
         function switchDayTab(day) {
             currentDayTab = day;
             renderSchedule();
@@ -3194,14 +3212,14 @@ function doPost(e) {
                     <p class="text-xs text-slate-400 mt-1">아래 입력창에서 시간과 장소를 추가해 보세요!</p>
                 </div>`;
             } else {
-                itemsHtml = `<div>` + dayItems.map((item, idx) => {
+                itemsHtml = `<div class="${showScheduleRoutes ? '' : 'space-y-3'}">` + dayItems.map((item, idx) => {
                     const placeSearchUrl = getNaverPlaceSearchUrl(item.title);
                     const nextItem = idx < dayItems.length - 1 ? dayItems[idx + 1] : null;
                     const sLatArg = typeof item.lat === 'number' ? item.lat : 'null';
                     const sLngArg = typeof item.lng === 'number' ? item.lng : 'null';
                     const dLatArg = (nextItem && typeof nextItem.lat === 'number') ? nextItem.lat : 'null';
                     const dLngArg = (nextItem && typeof nextItem.lng === 'number') ? nextItem.lng : 'null';
-                    const routeConnectorHtml = nextItem ? `
+                    const routeConnectorHtml = (showScheduleRoutes && nextItem) ? `
                     <div class="relative flex items-center justify-center py-2">
                         <div class="absolute inset-y-0 left-7 w-0.5 border-l-2 border-dashed border-[#03C75A]/45"></div>
                         <button type="button" onclick="openNaverRouteBetween('${escapeHTML(item.title)}', '${escapeHTML(nextItem.title)}', ${sLatArg}, ${sLngArg}, ${dLatArg}, ${dLngArg})" class="relative z-10 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white dark:bg-darkCard hover:bg-[#03C75A]/10 dark:hover:bg-[#03C75A]/20 text-[#02a84b] dark:text-[#23d973] border border-[#03C75A]/40 shadow-xs text-[11px] font-extrabold transition active:scale-95">
@@ -4134,6 +4152,8 @@ function doPost(e) {
             initNaverMapSDK();
             initSearchLocationBias();
             initGoogleDriveSync();
+            const routeToggle = document.getElementById('schedule-route-toggle');
+            if (routeToggle) routeToggle.checked = showScheduleRoutes;
             renderAllComponents();
             fetchDestinationWeather();
         });
